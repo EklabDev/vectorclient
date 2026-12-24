@@ -288,12 +288,13 @@ export async function bootstrapKnowledgeDb(userId: string): Promise<string> {
     await ddl(db, createPropertySql('Chunk', prop));
   }
 
-  const entityProps = ['key STRING', 'userId STRING', 'type STRING', 'name STRING', 'propsJson STRING'];
+  const entityProps = ['key STRING', 'userId STRING', 'sourceId STRING', 'type STRING', 'name STRING', 'propsJson STRING'];
   for (const type of VERTEX_TYPES.filter((t) => t !== 'Chunk')) {
     for (const prop of entityProps) {
       await ddl(db, createPropertySql(type, prop));
     }
     await ddl(db, `CREATE INDEX ON ${type} (key) UNIQUE`);
+    await ddl(db, `CREATE INDEX ON ${type} (sourceId) NOTUNIQUE`);
   }
 
   await ddl(db, 'CREATE INDEX ON Chunk (id) UNIQUE');

@@ -26,8 +26,18 @@ const VERTEX_TYPES = new Set<GraphEntityType>([
 
 const REL_TYPES = new Set<GraphRelType>(['OFFERS', 'LOCATED_AT', 'HAS_SCHEDULE', 'HAS_CONTACT', 'MENTIONS']);
 
-function entityKey(userId: string, type: string, name: string): string {
-  return `${userId}:${type}:${name.trim().toLowerCase()}`;
+/**
+ * Each knowledge source (schema or scrape source) owns its own part of the graph. The source id is
+ * in the key and edges only join entities of one source, so a lookup limited to the linked sources
+ * cannot reach another one. Rows written before this format never match and stay hidden.
+ */
+function entityKey(userId: string, sourceId: string, type: string, name: string): string {
+  return `${userId}:${sourceId}:${type}:${name.trim().toLowerCase()}`;
+}
+
+function entityKeys(userId: string, sourceIds: string[], type: GraphEntityType, name: string): string[] {
+  if (!VERTEX_TYPES.has(type)) throw new Error(`Invalid entity type: ${type}`);
+  return [...new Set(sourceIds)].map((sourceId) => entityKey(userId, sourceId, type, name));
 }
 
 function db(userId: string): string {
@@ -43,35 +53,37 @@ export class ArcadeGraphService {
     return true;
   }
 
+  /** Omit props to make sure the entity exists without overwriting details already stored. */
   static async upsertEntity(
     userId: string,
+    sourceId: string,
     type: GraphEntityType,
     name: string,
-    props: Record<string, unknown> = {}
-  ): Promise<{ key: string; type: string; name: string }> {
+    props?: Record<string, unknown>
+  ): Promise<void> {
     if (!VERTEX_TYPES.has(type)) throw new Error(`Invalid entity type: ${type}`);
     await this.ensureDb(userId);
-    const key = entityKey(userId, type, name);
+    const key = entityKey(userId, sourceId, type, name);
     const existing = await query(db(userId), `SELECT FROM ${type} WHERE key = :key`, { key });
-    const propsJson = JSON.stringify(props);
     if (existing[0]) {
+      if (!props) return;
       await command(db(userId), `UPDATE ${type} SET name = :name, propsJson = :propsJson WHERE key = :key`, {
         name: name.trim(),
-        propsJson,
+        propsJson: JSON.stringify(props),
         key,
       });
-    } else {
-      await command(
-        db(userId),
-        `INSERT INTO ${type} SET key = :key, userId = :userId, type = :type, name = :name, propsJson = :propsJson`,
-        { key, userId, type, name: name.trim(), propsJson }
-      );
+      return;
     }
-    return { key, type, name: name.trim() };
+    await command(
+      db(userId),
+      `INSERT INTO ${type} SET key = :key, userId = :userId, sourceId = :sourceId, type = :type, name = :name, propsJson = :propsJson`,
+      { key, userId, sourceId, type, name: name.trim(), propsJson: JSON.stringify(props ?? {}) }
+    );
   }
 
   static async upsertRel(
     userId: string,
+    sourceId: string,
     fromType: GraphEntityType,
     fromName: string,
     relType: GraphRelType,
@@ -79,8 +91,8 @@ export class ArcadeGraphService {
     toName: string
   ): Promise<void> {
     if (!REL_TYPES.has(relType)) throw new Error(`Invalid relationship type: ${relType}`);
-    const fromKey = entityKey(userId, fromType, fromName);
-    const toKey = entityKey(userId, toType, toName);
+    const fromKey = entityKey(userId, sourceId, fromType, fromName);
+    const toKey = entityKey(userId, sourceId, toType, toName);
     await command(
       db(userId),
       `CREATE EDGE ${relType} FROM (SELECT FROM ${fromType} WHERE key = :fromKey) TO (SELECT FROM ${toType} WHERE key = :toKey)`,
@@ -89,46 +101,60 @@ export class ArcadeGraphService {
     );
   }
 
+  /** Removes everything one source contributed. Deleting a vertex also deletes its edges. */
+  static async deleteSource(userId: string, sourceId: string): Promise<void> {
+    for (const type of VERTEX_TYPES) {
+      await command(db(userId), `DELETE FROM ${type} WHERE sourceId = :sourceId`, { sourceId });
+    }
+  }
+
   static async getEntity(
     userId: string,
+    sourceIds: string[],
     type: GraphEntityType,
     name: string
   ): Promise<Record<string, unknown> | null> {
-    const key = entityKey(userId, type, name);
-    const rows = await query<Record<string, unknown>>(db(userId), `SELECT FROM ${type} WHERE key = :key LIMIT 1`, {
-      key,
-    });
-    const row = rows[0];
-    if (!row) return null;
-    return flattenEntity(row);
+    const keys = entityKeys(userId, sourceIds, type, name);
+    if (keys.length === 0) return null;
+    const rows = await query<Record<string, unknown>>(
+      db(userId),
+      `SELECT FROM ${type} WHERE key IN [${keys.map((_, i) => `:k${i}`).join(', ')}]`,
+      Object.fromEntries(keys.map((key, i) => [`k${i}`, key]))
+    );
+    if (rows.length === 0) return null;
+    return Object.assign({}, ...rows.map(flattenEntity));
   }
 
   static async findRelated(
     userId: string,
+    sourceIds: string[],
     type: GraphEntityType,
     name: string,
     relType?: GraphRelType,
     depth: number = 1
   ): Promise<Array<Record<string, unknown>>> {
-    const key = entityKey(userId, type, name);
+    const keys = entityKeys(userId, sourceIds, type, name);
+    if (keys.length === 0) return [];
+    if (relType && !REL_TYPES.has(relType)) throw new Error(`Invalid relationship type: ${relType}`);
     const d = Math.min(2, Math.max(1, Math.floor(depth)));
-    let cypher: string;
-    if (relType) {
-      if (!REL_TYPES.has(relType)) throw new Error(`Invalid relationship type: ${relType}`);
-      cypher = `MATCH (a {key: $key})-[r:${relType}*1..${d}]-(b) RETURN DISTINCT b, type(r[0]) AS rel LIMIT 50`;
-    } else {
-      cypher = `MATCH (a {key: $key})-[r*1..${d}]-(b) RETURN DISTINCT b, type(r[0]) AS rel LIMIT 50`;
+    const rows = await query<Record<string, unknown>>(
+      db(userId),
+      `MATCH (a:${type})-[r${relType ? `:${relType}` : ''}*1..${d}]-(b) WHERE a.key IN $keys RETURN DISTINCT b, type(r[0]) AS rel LIMIT 50`,
+      { keys },
+      'cypher'
+    );
+    const related = new Map<string, Record<string, unknown>>();
+    for (const rec of rows) {
+      const node = flattenEntity((rec.b || rec) as Record<string, unknown>);
+      const id = `${node.type}:${String(node.name).toLowerCase()}:${rec.rel}`;
+      related.set(id, { ...related.get(id), ...node, relationship: rec.rel });
     }
-    const rows = await query<Record<string, unknown>>(db(userId), cypher, { key }, 'cypher');
-    return rows.map((rec) => {
-      const node = (rec.b || rec) as Record<string, unknown>;
-      return { ...flattenEntity(node), relationship: rec.rel };
-    });
+    return [...related.values()];
   }
 }
 
 function flattenEntity(row: Record<string, unknown>): Record<string, unknown> {
   const props = parseMaybeJson<Record<string, unknown>>(row.propsJson, {});
-  const { propsJson, '@rid': _rid, '@type': _type, ...rest } = row;
-  return { ...rest, ...props };
+  // Storage fields (key, userId, sourceId) stay out of what the model sees.
+  return { ...props, type: row.type, name: row.name };
 }

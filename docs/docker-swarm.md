@@ -49,9 +49,12 @@ Volumes `vectorclient_arcadedb_data` and `vectorclient_redis_data` survive `stac
 | --- | --- | --- |
 | Filter on, published schema linked, message is off-topic (poem, math, sports, general knowledge) | `true` | The endpoint off-topic reply. RAG does not run. |
 | Filter on, published schema linked, message is about that knowledge | `false` | Answer from the agent tools |
+| Filter on, off-topic verdict, but the message matches published chunks at or above `minSimilarity` (default 0.4) | `false` | Answer from the agent tools |
+| Filter on, message is a greeting, a follow-up or unclear | `false` | Answer from the agent tools |
+| Filter on, message or extra request fields try to override or reveal the instructions | `true` | The endpoint off-topic reply. A knowledge match does not override this. |
 | Filter turned off | `false` | Answer from the agent tools |
 | Filter on, but no published schema (or scrape source) is linked | `false` | Answer from the agent tools. The gate is skipped. |
-| Filter on, but the classifier request fails | `false` | Answer from the agent tools. The gate fails open. |
+| Filter on, but the classifier request fails | `false` | Answer from the agent tools. The gate fails open, and the agent still applies its own safety and scope rules. |
 
 The default off-topic reply is:
 

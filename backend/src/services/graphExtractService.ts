@@ -72,14 +72,13 @@ export class GraphExtractService {
 
   static async upsertExtracted(
     userId: string,
-    extracted: ExtractedGraph,
-    sourceMeta: { sourceId?: string; sourceUrl?: string } = {}
+    sourceId: string,
+    extracted: ExtractedGraph
   ): Promise<{ entities: number; relationships: number }> {
     let entityCount = 0;
     for (const e of extracted.entities || []) {
       if (!ALLOWED_TYPES.has(e.type) || !e.name?.trim()) continue;
-      const props = { ...(e.props || {}), ...(sourceMeta.sourceId ? { sourceId: sourceMeta.sourceId } : {}) };
-      await ArcadeGraphService.upsertEntity(userId, e.type, e.name, props);
+      await ArcadeGraphService.upsertEntity(userId, sourceId, e.type, e.name, e.props || {});
       entityCount += 1;
     }
 
@@ -94,10 +93,11 @@ export class GraphExtractService {
       ) {
         continue;
       }
-      await ArcadeGraphService.upsertEntity(userId, r.fromType, r.fromName, {});
-      await ArcadeGraphService.upsertEntity(userId, r.toType, r.toName, {});
+      await ArcadeGraphService.upsertEntity(userId, sourceId, r.fromType, r.fromName);
+      await ArcadeGraphService.upsertEntity(userId, sourceId, r.toType, r.toName);
       await ArcadeGraphService.upsertRel(
         userId,
+        sourceId,
         r.fromType,
         r.fromName,
         r.relType,
@@ -108,14 +108,5 @@ export class GraphExtractService {
     }
 
     return { entities: entityCount, relationships: relCount };
-  }
-
-  static async extractAndUpsert(
-    userId: string,
-    chunks: Array<{ content: string; id?: string }>,
-    sourceMeta: { sourceId?: string; sourceUrl?: string } = {}
-  ): Promise<{ entities: number; relationships: number }> {
-    const extracted = await this.extractFromChunks(chunks, sourceMeta);
-    return this.upsertExtracted(userId, extracted, sourceMeta);
   }
 }

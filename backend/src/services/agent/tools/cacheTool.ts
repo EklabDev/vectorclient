@@ -1,13 +1,18 @@
-import type { AgentToolDefinition } from '../types';
+import type { AgentToolContext, AgentToolDefinition } from '../types';
 import { RedisService } from '../../redisService';
 
 const DEFAULT_TTL = 300;
 const MAX_TTL = 60 * 60 * 24;
 
+/** Scoped to one conversation. A shared cache would let one visitor plant answers for others. */
+function cacheKey(ctx: AgentToolContext, key: string): string {
+  return `agent:${ctx.endpointId}:${ctx.conversationId}:${key}`;
+}
+
 export const cacheGetTool: AgentToolDefinition = {
   name: 'cache_get',
   description:
-    'Read a short-lived cached value for this client. Key is a relative suffix only (no absolute Redis keys).',
+    'Read a short-lived cached value for this conversation. Key is a relative suffix only (no absolute Redis keys).',
   parameters: {
     type: 'object',
     properties: {
@@ -24,7 +29,7 @@ export const cacheGetTool: AgentToolDefinition = {
     if (key.includes(':') && key.startsWith('vc:')) {
       throw new Error('Absolute Redis keys are not allowed');
     }
-    const value = await RedisService.get(ctx.userId, `agent:${key}`);
+    const value = await RedisService.get(ctx.userId, cacheKey(ctx, key));
     return { key, value };
   },
 };
@@ -32,7 +37,7 @@ export const cacheGetTool: AgentToolDefinition = {
 export const cacheSetTool: AgentToolDefinition = {
   name: 'cache_set',
   description:
-    'Store a short-lived cached value for this client. TTL required (seconds). Key is a relative suffix.',
+    'Store a short-lived cached value for this conversation. TTL required (seconds). Key is a relative suffix.',
   parameters: {
     type: 'object',
     properties: {
@@ -51,7 +56,7 @@ export const cacheSetTool: AgentToolDefinition = {
     if (!key) throw new Error('key is required');
     let ttl = typeof args.ttl_seconds === 'number' ? args.ttl_seconds : DEFAULT_TTL;
     ttl = Math.min(MAX_TTL, Math.max(1, Math.floor(ttl)));
-    await RedisService.set(ctx.userId, `agent:${key}`, value, ttl);
+    await RedisService.set(ctx.userId, cacheKey(ctx, key), value, ttl);
     return { key, ttl_seconds: ttl, ok: true };
   },
 };

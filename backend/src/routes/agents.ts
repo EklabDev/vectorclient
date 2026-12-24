@@ -7,6 +7,7 @@ import { AgentService } from '../services/agent/agentService';
 import type { KnowledgeCollection } from '../services/agent/types';
 import { loadScrapeCollectionsForEndpoint } from '../services/scrape/scrapeCollections';
 import { evaluateTopicGate, type TopicHistoryTurn } from '../services/agent/topicGate';
+import { cleanUserText } from '../services/agent/promptSafety';
 import { loadWorkflowState, runCollectionTurn } from '../services/agent/crmWorkflow';
 import {
   authenticateEndpointRequest,
@@ -18,7 +19,7 @@ import { RedisService } from '../services/redisService';
 
 const agentBodySchema = z
   .object({
-    message: z.string().min(1).max(16000),
+    message: z.string().max(16000).transform(cleanUserText).pipe(z.string().min(1)),
     conversation_id: z.string().uuid().optional(),
   })
   .passthrough();
@@ -151,11 +152,14 @@ export async function agentRoutes(app: FastifyInstance) {
 
       const collections = await loadLinkedCollections(auth.endpoint.id);
       const history = await passedConversation(params.user_id, conversationId);
+      const filter = parseTopicFilter(auth.endpoint.topicFilterJson);
       const topic = await evaluateTopicGate({
+        userId: params.user_id,
         message,
         collections,
-        filter: parseTopicFilter(auth.endpoint.topicFilterJson),
+        filter,
         history,
+        extraContext,
       });
       if (!topic.allow) {
         const responseBody = { reply: topic.reply, conversation_id: conversationId, filtered: true };
@@ -167,7 +171,7 @@ export async function agentRoutes(app: FastifyInstance) {
           path: meta.path,
           status: 200,
           requestBody: request.body,
-          responseBody,
+          responseBody: { ...responseBody, gate_reason: topic.reason },
           responseTime: Date.now() - startTime,
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
@@ -183,6 +187,7 @@ export async function agentRoutes(app: FastifyInstance) {
         conversationId,
         extraContext,
         collections,
+        stayOnTopic: filter.enabled,
       });
       const responseBody = { reply: result.reply, conversation_id: result.conversationId, filtered: false };
       reply.code(200).send(responseBody);
@@ -193,7 +198,7 @@ export async function agentRoutes(app: FastifyInstance) {
         path: meta.path,
         status: 200,
         requestBody: request.body,
-        responseBody: { ...responseBody, tool_calls: result.toolCalls },
+        responseBody: { ...responseBody, gate_reason: topic.reason, tool_calls: result.toolCalls },
         responseTime: Date.now() - startTime,
         ipAddress: meta.ipAddress,
         userAgent: meta.userAgent,
@@ -201,7 +206,8 @@ export async function agentRoutes(app: FastifyInstance) {
       });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      reply.code(500).send({ message: errorMessage || 'Internal server error' });
+      // Provider and database errors can carry internal details. The owner sees them in the call log.
+      reply.code(500).send({ message: 'Internal server error' });
       if (endpointIdForLog) {
         await logEndpointCall({
           endpointId: endpointIdForLog,

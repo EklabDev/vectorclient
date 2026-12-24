@@ -102,3 +102,28 @@ describe('ArcadeKnowledgeService.listSourceChunks', () => {
     expect(empty.objects).toEqual([]);
   });
 });
+
+describe('ArcadeKnowledgeService search', () => {
+  it('ranks hits found by both searches first and keeps semantic matches', async () => {
+    setArcadeFetch(async (_url, init) => {
+      const command: string = JSON.parse(String(init?.body || '{}')).command || '';
+      const ids = command.includes('CONTAINSTEXT') ? ['t1', 't2', 'both'] : ['v1', 'v2', 'both'];
+      return new Response(JSON.stringify({ result: ids.map((id) => ({ id })) }), { status: 200 });
+    });
+    const hits = await ArcadeKnowledgeService.searchChunks('11111111-1111-1111-1111-111111111111', 'q', 'hybrid', 3);
+    expect(hits.map((h) => h.id)).toEqual(['both', 'v1', 't1']);
+  });
+
+  it('compares similarity across linked schemas and scrape sources only', async () => {
+    let sent: { command: string; params: Record<string, unknown> } | undefined;
+    setArcadeFetch(async (_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ result: [{ score: 0.5 }] }), { status: 200 });
+    });
+    const user = '11111111-1111-1111-1111-111111111111';
+    expect(await ArcadeKnowledgeService.maxSimilarity(user, 'q', { schemaIds: ['a'], sourceIds: ['b'] })).toBe(0.5);
+    expect(sent?.command).toContain('schemaId IN [:s0] OR sourceId IN [:c0]');
+    expect(sent?.params).toMatchObject({ s0: 'a', c0: 'b' });
+    expect(await ArcadeKnowledgeService.maxSimilarity(user, 'q', { schemaIds: [], sourceIds: [] })).toBe(0);
+  });
+});
