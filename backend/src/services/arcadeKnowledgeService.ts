@@ -4,6 +4,7 @@ import { knowledgeDbName } from '../arcade/config';
 import { bootstrapKnowledgeDb } from '../arcade/bootstrap';
 import { embedText, embedTexts } from './embeddingService';
 import { ChunkingService, Chunk } from './chunkingService';
+import { ArcadeGraphService } from './arcadeGraphService';
 import { GraphExtractService, type ExtractedGraph } from './graphExtractService';
 import type { KnowledgeChunk } from '../store/types';
 
@@ -28,6 +29,23 @@ function embeddingLiteral(values: number[]): string {
     return String(n);
   });
   return `[${parts.join(',')}]`;
+}
+
+/** Reciprocal rank fusion, so keyword matches cannot crowd out better semantic matches. */
+function fuseHits(lists: KnowledgeChunk[][], limit: number): KnowledgeChunk[] {
+  const fused = new Map<string, { hit: KnowledgeChunk; rank: number }>();
+  for (const list of lists) {
+    list.forEach((hit, index) => {
+      if (!hit.id) return;
+      const entry = fused.get(hit.id) ?? { hit, rank: 0 };
+      entry.rank += 1 / (60 + index);
+      fused.set(hit.id, entry);
+    });
+  }
+  return [...fused.values()]
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, limit)
+    .map((entry) => entry.hit);
 }
 
 export class ArcadeKnowledgeService {
@@ -85,12 +103,13 @@ export class ArcadeKnowledgeService {
   ): Promise<number> {
     const database = db(userId);
     const embeddings = chunks.length ? await embedTexts(chunks.map((c) => c.content)) : [];
-    const sourceMeta = { sourceId: meta.schemaId || meta.sourceId };
+    const graphSource = meta.schemaId || meta.sourceId;
+    if (!graphSource) throw new Error('schemaId or sourceId is required');
     let extracted: ExtractedGraph = { entities: [], relationships: [] };
     try {
       extracted = await GraphExtractService.extractFromChunks(
         chunks.map((c) => ({ content: c.content })),
-        sourceMeta
+        { sourceId: graphSource }
       );
     } catch (err) {
       console.error('Graph extract failed during ingest:', err);
@@ -125,17 +144,20 @@ export class ArcadeKnowledgeService {
           }
         );
       }
-      await GraphExtractService.upsertExtracted(userId, extracted, sourceMeta);
+      await ArcadeGraphService.deleteSource(userId, graphSource);
+      await GraphExtractService.upsertExtracted(userId, graphSource, extracted);
     });
     return chunks.length;
   }
 
   static async deleteSchemaChunks(userId: string, schemaId: string): Promise<void> {
     await command(db(userId), 'DELETE FROM Chunk WHERE schemaId = :schemaId', { schemaId });
+    await ArcadeGraphService.deleteSource(userId, schemaId);
   }
 
   static async deleteSourceChunks(userId: string, sourceId: string): Promise<void> {
     await command(db(userId), 'DELETE FROM Chunk WHERE sourceId = :sourceId', { sourceId });
+    await ArcadeGraphService.deleteSource(userId, sourceId);
   }
 
   static async listSourceChunks(userId: string, sourceId: string): Promise<{ objects: KnowledgeChunk[]; truncated: boolean }> {
@@ -232,24 +254,31 @@ export class ArcadeKnowledgeService {
       `SELECT id, content, originalReference, schemaId, schemaName, version, chunkIndex, category, subcategory FROM Chunk ${textClause} LIMIT :lim`,
       params
     );
-    const seen = new Set<string>();
-    const merged: KnowledgeChunk[] = [];
-    for (const hit of [...textHits, ...vectorHits]) {
-      if (!hit.id || seen.has(hit.id)) continue;
-      seen.add(hit.id);
-      merged.push(hit);
-      if (merged.length >= limit) break;
-    }
-    return merged;
+    return fuseHits([vectorHits, textHits], limit);
   }
 
-  static async maxSimilarity(userId: string, queryText: string, schemaIds: string[]): Promise<number> {
-    if (schemaIds.length === 0) return 0;
+  static async maxSimilarity(
+    userId: string,
+    queryText: string,
+    scope: { schemaIds: string[]; sourceIds: string[] }
+  ): Promise<number> {
+    const filters: string[] = [];
+    const params: Record<string, unknown> = {};
+    const addFilter = (field: 'schemaId' | 'sourceId', prefix: string, ids: string[]) => {
+      if (ids.length === 0) return;
+      filters.push(`${field} IN [${ids.map((_, i) => `:${prefix}${i}`).join(', ')}]`);
+      ids.forEach((id, i) => {
+        params[`${prefix}${i}`] = id;
+      });
+    };
+    addFilter('schemaId', 's', scope.schemaIds);
+    addFilter('sourceId', 'c', scope.sourceIds);
+    if (filters.length === 0) return 0;
     const embedding = await embedText(queryText);
     const rows = await query<{ score?: number }>(
       db(userId),
-      `SELECT vectorCosineSimilarity(\`embedding\`, ${embeddingLiteral(embedding)}) as score FROM Chunk WHERE schemaId IN [${schemaIds.map((_, i) => `:s${i}`).join(', ')}] ORDER BY score DESC LIMIT 1`,
-      Object.fromEntries(schemaIds.map((id, i) => [`s${i}`, id]))
+      `SELECT vectorCosineSimilarity(\`embedding\`, ${embeddingLiteral(embedding)}) as score FROM Chunk WHERE ${filters.join(' OR ')} ORDER BY score DESC LIMIT 1`,
+      params
     );
     return Number(rows[0]?.score ?? 0);
   }

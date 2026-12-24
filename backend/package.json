@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/main.js",
     "decrypt": "tsx tools/decryptpassword.ts",
+    "eval:gate": "tsx evals/topicGate.eval.ts",
     "test": "vitest run"
   },
   "keywords": [],

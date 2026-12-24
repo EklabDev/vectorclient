@@ -20,6 +20,8 @@ export type AgentRunInput = {
   conversationId?: string;
   extraContext?: Record<string, unknown>;
   collections: KnowledgeCollection[];
+  /** Decline requests unrelated to the collections. Follows the endpoint topic filter setting. */
+  stayOnTopic?: boolean;
 };
 
 export type AgentRunResult = {

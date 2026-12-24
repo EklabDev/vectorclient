@@ -1,4 +1,4 @@
-import type { AgentToolDefinition } from '../types';
+import type { AgentToolContext, AgentToolDefinition } from '../types';
 import { ArcadeGraphService, GraphEntityType, GraphRelType } from '../../arcadeGraphService';
 
 const ENTITY_TYPES: GraphEntityType[] = [
@@ -21,6 +21,11 @@ function asEntityType(value: unknown): GraphEntityType {
   return v as GraphEntityType;
 }
 
+/** Only published sources linked to this endpoint may be read. */
+function linkedSources(ctx: AgentToolContext): string[] {
+  return ctx.collections.map((c) => c.schemaId);
+}
+
 export const graphGetEntityTool: AgentToolDefinition = {
   name: 'graph_get_entity',
   description:
@@ -40,9 +45,9 @@ export const graphGetEntityTool: AgentToolDefinition = {
     const type = asEntityType(args.type);
     const name = String(args.name ?? '').trim();
     if (!name) throw new Error('name is required');
-    const entity = await ArcadeGraphService.getEntity(ctx.userId, type, name);
+    const entity = await ArcadeGraphService.getEntity(ctx.userId, linkedSources(ctx), type, name);
     if (!entity) return { entity: null, related: [] };
-    const related = await ArcadeGraphService.findRelated(ctx.userId, type, name);
+    const related = await ArcadeGraphService.findRelated(ctx.userId, linkedSources(ctx), type, name);
     return {
       entity,
       related: related.map((item) => ({
@@ -79,7 +84,7 @@ export const graphRelatedTool: AgentToolDefinition = {
         ? (args.relationship as GraphRelType)
         : undefined;
     const depth = typeof args.depth === 'number' ? args.depth : 1;
-    const related = await ArcadeGraphService.findRelated(ctx.userId, type, name, rel, depth);
+    const related = await ArcadeGraphService.findRelated(ctx.userId, linkedSources(ctx), type, name, rel, depth);
     return { related };
   },
 };

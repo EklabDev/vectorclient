@@ -330,7 +330,7 @@ Same authentication as the n8n proxy: `x-api-key` header with an API token linke
 }
 ```
 
-Any extra JSON fields are passed to the model as additional context.
+Any extra JSON fields are passed to the model as additional context. They are treated as untrusted data (up to 4,000 characters), so they cannot change the agent's instructions. Put instructions in the schema system prompt.
 
 ### Response
 
@@ -359,11 +359,11 @@ curl -X POST \
 | --- | --- | --- |
 | `search_knowledge` | ArcadeDB | Vector / full-text / hybrid search over published schemas and scrape chunks in the user's `kb_*` database |
 | `graph_get_entity` / `graph_related` | ArcadeDB | Cypher lookups (Program → Location → Schedule, contacts, etc.) |
-| `cache_get` / `cache_set` | Redis | Short-lived per-client cache (keys are suffixes under `vc:{userId}:`) |
+| `cache_get` / `cache_set` | Redis | Short-lived cache scoped to one conversation |
 
 ArcadeDB root credentials and Redis are **never** exposed to the model. Knowledge is scoped to a per-user ArcadeDB database created at registration.
 
-Off-topic turns (math, jokes, unrelated questions) are dropped **before** the chat model: the gateway embeds the message, compares it to published chunks, and returns a canned `filtered: true` reply. Active CRM collection workflows skip that gate so answers like “Jane” still fill slots.
+A small classifier screens each turn **before** the chat model. Greetings, follow-ups and unclear messages pass. Prompt-injection attempts get the canned `filtered: true` reply. Clearly unrelated requests get it too, unless the message matches published chunks at or above `topicFilter.minSimilarity` (default 0.4). The call log records why under `gate_reason`. Run `npm run eval:gate` in `backend/` to measure the balance against sample messages (calls OpenAI). Active CRM collection workflows skip that gate so answers like “Jane” still fill slots.
 
 CRM webhooks are not a free-form HTTP tool. Configure a webhook, JSON Schema, and collection workflow on the endpoint; the agent asks for each field, validates, then POSTs the payload.
 
@@ -371,6 +371,8 @@ CRM webhooks are not a free-form HTTP tool. Configure a webhook, JSON Schema, an
 
 1. **Schemas** — publish knowledge bases in the dashboard. System prompts on schemas become agent instructions. Publish writes `Chunk` vertices plus entity/edge graph rows in one ArcadeDB transaction.
 2. **Scrape sources** — configure seed URLs under **Scrape**; crawls chunk, embed, and write the same `Chunk` + graph types. Linked scrape data is searchable via `search_knowledge`.
+
+Graph rows belong to the schema or scrape source that created them, and the agent only reads sources linked to the endpoint. Unpublishing or deleting a schema removes its rows. **Upgrading:** graph rows written before this change are ignored. Republish each schema and rerun each scrape source once to rebuild them. `search_knowledge` is unaffected.
 
 ### Infrastructure env vars
 
