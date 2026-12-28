@@ -12,7 +12,7 @@ describe('cache tools', () => {
     vi.clearAllMocks();
   });
 
-  it('prefixes keys under the user namespace via RedisService', async () => {
+  it('scopes keys to the user, endpoint and conversation', async () => {
     const { cacheSetTool, cacheGetTool } = await import('./cacheTool');
     const { RedisService } = await import('../../redisService');
 
@@ -21,13 +21,13 @@ describe('cache tools', () => {
       { userId: 'user-1', endpointId: 'ep', conversationId: 'c', collections: [] }
     );
 
-    expect(RedisService.set).toHaveBeenCalledWith('user-1', 'agent:faq:pricing', '100 HKD', 60);
+    expect(RedisService.set).toHaveBeenCalledWith('user-1', 'agent:ep:c:faq:pricing', '100 HKD', 60);
 
     await cacheGetTool.execute(
       { key: 'faq:pricing' },
       { userId: 'user-1', endpointId: 'ep', conversationId: 'c', collections: [] }
     );
-    expect(RedisService.get).toHaveBeenCalledWith('user-1', 'agent:faq:pricing');
+    expect(RedisService.get).toHaveBeenCalledWith('user-1', 'agent:ep:c:faq:pricing');
   });
 
   it('rejects absolute vc: keys', async () => {
